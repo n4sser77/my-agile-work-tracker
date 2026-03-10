@@ -2,10 +2,38 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 )
+
+var (
+	ErrEmptyTitle   = errors.New("title cannot be empty")
+	ErrTitleTooLong = errors.New("title cannot exceed 100 characters")
+	ErrInvalidID    = errors.New("invalid ID")
+)
+
+func validateTodoTitle(title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ErrEmptyTitle
+	}
+
+	if len(title) > 100 {
+		return ErrTitleTooLong
+	}
+
+	return nil
+}
+
+func validateTodoID(t Todo) error {
+	if t.ID == 0 {
+		return ErrInvalidID
+	}
+	return validateTodoTitle(t.Title)
+}
 
 type Todo struct {
 	ID    uint64
@@ -55,14 +83,17 @@ func updateTodo(update Todo) (Todo, error) {
 func handleTodoPost(w http.ResponseWriter, r *http.Request) {
 	var t Todo
 	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		respondError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
+		return
 	}
 
-	t.ID = nextID
-	nextID++
-	todoList = append(todoList, t)
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(t)
+	if err := validateTodoTitle(t.Title); err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	created := addTodo(t.Title, &todoList)
+	respondJSON(w, http.StatusCreated, created)
 }
 
 func handleTodoListGet(w http.ResponseWriter, r *http.Request) {
@@ -71,13 +102,22 @@ func handleTodoListGet(w http.ResponseWriter, r *http.Request) {
 
 func handleTodoPut(w http.ResponseWriter, r *http.Request) {
 	var update Todo
-	json.NewDecoder(r.Body).Decode(&update)
-	todo, err := updateTodo(update)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
+		return
 	}
 
-	json.NewEncoder(w).Encode(todo)
+	if err := validateTodoID(update); err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	todo, err := updateTodo(update)
+	if err != nil {
+		respondError(w, http.StatusNotFound, fmt.Sprintf("Could not update todo with ID: %d  ,does not exist", update.ID))
+		return
+	}
+	respondJSON(w, http.StatusOK, todo)
 }
 
 func handleTodoDelete(w http.ResponseWriter, r *http.Request) {
@@ -85,8 +125,10 @@ func handleTodoDelete(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseUint(idStr, 10, 64)
 	err := removeTodoByID(id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondError(w, http.StatusNotFound, err.Error())
+		return
 	}
+
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -105,6 +147,19 @@ func todoHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 
 	}
+}
+
+func respondJSON(w http.ResponseWriter, status int, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+	}
+}
+
+func respondError(w http.ResponseWriter, status int, message string) {
+	respondJSON(w, status, map[string]string{"error": message})
 }
 
 func main() {
